@@ -90,24 +90,50 @@ $(document).ready(function () {
         }),
 
         mounted() {
-            this.setData(true)
+            // Wait for the async scripts (e.g. Moment.js) that the first search needs
+            if (document.readyState === "complete") {
+                this.setData(true);
+            } else {
+                $(window).on("load", () => this.setData(true));
+            }
         },
 
         watch: {
             
             // Currency conversion
             convertType: function () {
-                if (this.convertType.length === 3) {
-                    var code = Object.entries(this.country.currencies).map(currency => currency[0])[0]
-                    var codes = this.convertType + "_" + code;
-                    var conversion = "https://free.currencyconverterapi.com/api/v6/convert?q=" + codes + "&compact=y&apiKey=5a9d8f0f18bdfd2bbadd" ;
-                    $.get(conversion, function (data) {
-                        var id = Object.values(data);
-                        app.convertValue = "1 " + app.convertType + " = " + (id[0].val).toFixed(2) + " " + code;
-                    });
-                } else {
-                    app.convertValue = "";
+                var from = this.convertType.trim().toUpperCase();
+                app.convertValue = "";
+                if (from.length !== 3) {
+                    return;
                 }
+
+                // Fetch the rates once per visit, then reuse them
+                if (!app.ratesRequest) {
+                    app.ratesRequest = $.getJSON("https://api.frankfurter.dev/v2/rates?base=USD");
+                }
+
+                app.ratesRequest.then(function (data) {
+                    // Ignore the result if the input changed while loading
+                    if (app.convertType.trim().toUpperCase() !== from) {
+                        return;
+                    }
+                    var rates = { USD: 1 };
+                    data.forEach(function (item) {
+                        rates[item.quote] = item.rate;
+                    });
+                    // Use the country's first currency that has a rate
+                    var to = Object.keys(app.country.currencies || {}).find(code => rates[code]);
+                    if (!rates[from] || !to) {
+                        app.convertValue = "Rate unavailable";
+                        return;
+                    }
+                    var value = (rates[to] / rates[from]).toLocaleString("en", { maximumSignificantDigits: 5 });
+                    app.convertValue = "1 " + from + " = " + value + " " + to;
+                }, function () {
+                    app.ratesRequest = null; // Allow a retry
+                    app.convertValue = "Rates unavailable";
+                });
             }
             
         },
@@ -200,35 +226,17 @@ $(document).ready(function () {
         
         methods: ({
 
-            // Get REST Countries data
+            // Get country data
             setData: function (randomCountry) {
-                let filters = ['name','cca2','cca3','flags','capital','region','subregion','area','borders','population','latlng','currencies','languages','timezones']
-                $.ajax({
-                    url: 'https://restcountries.com/v3.1/all?fields=' + filters.join(','),
-                    dataType: 'json',
-                    origin: '*', 
-                    success: function (data) {
-                        // API call
-                        app.allCountries = data
-                        setTimeout(() => {
-                            if (data && randomCountry) {   
-                                app.random()
-                            }
-                        }, 1000);
-                    },
-                    error: function () {
-                        // Offline / fallback
-                        fetch('/assets/json/v3-1_filtered.json')
-                        .then(response => response.json())
-                        .then(data => {
-                            app.allCountries = data
-                            if (data && randomCountry) {   
-                                app.random()
-                            }
-                        })
-                        .catch(error => console.log(error));
+                fetch('/assets/json/v3-1_filtered.json')
+                .then(response => response.json())
+                .then(data => {
+                    app.allCountries = data;
+                    if (randomCountry) {
+                        app.random();
                     }
-                });
+                })
+                .catch(error => console.log(error));
             },
 
             // Input validation -----------------------------------------------------------------------------------------
@@ -290,13 +298,12 @@ $(document).ready(function () {
                         break;
                     case "UNITED STATES OF AMERICA":
                         app.searchValue = "United States";
+                        break;
                     case "KOREA":
                         app.searchValue = "South Korea";
+                        break;
                     case "EAST TIMOR":
                         app.searchValue = "Timor-Leste";
-                        break;
-                    case "UNITED STATES": case "INDIA": case "GUINEA": case "SAMOA": case "SUDAN":
-                        index = 1;
                         break;
                 }
                 
@@ -318,7 +325,10 @@ $(document).ready(function () {
                         }
                     });
 
-                    console.log('Entered country: ', country)
+                    // Prefer an exact name match, e.g. "Niger" over "Nigeria"
+                    if (app.searchType === "Name") {
+                        index = Math.max(0, country.findIndex(item => item.name.common.toUpperCase() === app.searchValue.toUpperCase()));
+                    }
 
                     // If no errors assign country data
                     if(app.searchValue !== "" && country.length === 0){
@@ -678,13 +688,18 @@ $(document).ready(function () {
                         if (app.compareType === "Names"){
                             return (country.name.common.toUpperCase()).includes(compareVal);
                         } else if (app.compareType === "Codes"){
-                            if (compare.length === 2) {
+                            if (compareVal.length === 2) {
                                 return (country.cca2.toUpperCase()).includes(compareVal);
                             } else {
                                 return (country.cca3.toUpperCase()).includes(compareVal);
                             }
                         }
                     });
+                    // Prefer an exact name match, e.g. "Niger" over "Nigeria"
+                    var exact = country.filter(item => item.name.common.toUpperCase() === compareVal);
+                    if (exact.length > 0) {
+                        country = exact;
+                    }
                     // If it does not exist, return an error
                     if(country.length === 0) {
                         app.errors.push(compareVal + " is not valid, please ensure spelling and search type are correct.");   
